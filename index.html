@@ -98,6 +98,7 @@ textarea{width:100%;height:90px;margin-top:8px;font:12px monospace;background:va
     <div><button id="cp" class="g" disabled style="width:100%">Show SVG code</button></div>
   </div>
   <button id="stl" disabled style="width:100%;margin-top:10px">Download STL (3D printing)</button>
+  <button id="openv" class="g" style="width:100%;margin-top:10px">Open in STL Viewer</button>
   <textarea id="code" hidden readonly></textarea>
 </div>
 </main>
@@ -440,6 +441,23 @@ function buildStl(){
   dv.setUint32(80,cnt,true);
   return {blob:new Blob([buf],{type:'model/stl'}),w:Wt,h:R*cs,mx:Math.max(mx,fd),cs:cs,tri:cnt,buf:buf};
 }
+$('openv').onclick=function(){
+  var VU='https://marklaus01.github.io/stl-viewer/',VO='https://marklaus01.github.io';
+  var w=window.open(VU,'_blank');
+  if(!w){$('info').textContent='The browser blocked the new tab. Allow pop-ups for this page and try again.';return}
+  if(!lastT)return;
+  function onMsg(e){
+    if(e.source!==w||!e.data||e.data.type!=='stl-viewer-ready')return;
+    window.removeEventListener('message',onMsg);
+    try{
+      var r=buildStl();
+      w.postMessage({type:'stl-model',name:'lithophane.stl',buffer:r.buf},VO,[r.buf]);
+      $('info').textContent='STL sent to the viewer.';
+    }catch(err){$('info').textContent='Could not send the STL: '+err.message}
+  }
+  window.addEventListener('message',onMsg);
+  setTimeout(function(){window.removeEventListener('message',onMsg)},120000);
+};
 $('stl').onclick=function(){
   if(!lastT)return;
   var r;try{r=buildStl()}catch(e){$('info').textContent='STL build failed: '+e.message;return}
