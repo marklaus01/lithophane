@@ -61,6 +61,12 @@ textarea{width:100%;height:90px;margin-top:8px;font:12px monospace;background:va
   <input id="c" type="range" min="0.5" max="2.5" step="0.1" value="1">
   <label>Brightness <b id="vb">0</b></label>
   <input id="b" type="range" min="-60" max="60" value="0">
+  <label>Smoothing (removes noise) <b id="vs">0</b></label>
+  <input id="sm" type="range" min="0" max="4" value="0">
+  <label>Sharpen edges <b id="vh">0.5</b></label>
+  <input id="sh" type="range" min="0" max="2" step="0.1" value="0.5">
+  <label class="chk"><input id="ac" type="checkbox" checked> Auto contrast (use the full tone range)</label>
+  <label class="chk"><input id="ph" type="checkbox" checked> Realistic light curve (better midtones)</label>
   <div class="row">
     <div><label>Total width (mm)</label><input id="wmm" type="number" min="5" step="1" value="100"></div>
     <div><label>Total length (mm)</label><input id="hmm" type="number" min="5" step="1" value="100"></div>
@@ -119,7 +125,9 @@ $('file').onchange=function(e){
 ['w','l','c','b'].forEach(function(id){$(id).oninput=function(){
   $('vw').textContent=$('w').value;$('vl').textContent=$('l').value;
   $('vc').textContent=(+$('c').value).toFixed(1);$('vb').textContent=$('b').value;schedule()}});
-['mode','wmm','hmm','bdu','fit','inv','flip','smv','fdp','tmin','tmax'].forEach(function(id){$(id).onchange=schedule;$(id).oninput=schedule});
+['mode','wmm','hmm','bdu','fit','inv','flip','smv','fdp','tmin','tmax','sm','sh','ac','ph'].forEach(function(id){$(id).onchange=schedule;$(id).oninput=schedule});
+$('sm').addEventListener('input',function(){$('vs').textContent=this.value});
+$('sh').addEventListener('input',function(){$('vh').textContent=(+this.value).toFixed(1)});
 $('mpp').oninput=function(){
   var m=+this.value;if(!(m>=0.05))return;
   var OW=+$('wmm').value||100,bu=+$('bdu').value||0,c=Math.round((OW-2*bu)/m);
@@ -143,13 +151,11 @@ function render(){
   if($('fit').value==='crop'){if(iw/ih>ar){sw=ih*ar;sx0=(iw-sw)/2}else{sh=iw/ar;sy0=(ih-sh)/2}}
   ctx.drawImage(img,sx0,sy0,sw,sh,0,0,cols,rows);
   var d=ctx.getImageData(0,0,cols,rows).data, lv=[],tg=[];
+  var TT=tones(d,cols,rows,{sm:+$('sm').value,sh:+$('sh').value,ac:$('ac').checked,ph:$('ph').checked,con:con,br:br,inv:inv});
   for(var y=0;y<rows;y++){var r=[],q=[];for(var x=0;x<cols;x++){
-    var sx=flip?cols-1-x:x,i=(y*cols+sx)*4;
-    var lum=(0.299*d[i]+0.587*d[i+1]+0.114*d[i+2]);
-    lum=(lum-128)*con+128+br;lum=Math.max(0,Math.min(255,lum))/255;
-    if(inv)lum=1-lum;
-    r.push(Math.round((1-lum)*(L-1)));   // dark = thick
-    q.push(1-lum);
+    var t=TT[y*cols+(flip?cols-1-x:x)];   // 0 = thinnest, 1 = thickest
+    r.push(Math.round(t*(L-1)));
+    q.push(t);
   }lv.push(r);tg.push(q)}
   lastT={g:tg,cols:cols,rows:rows};
   var cs=Math.max(0.1,+$('cs').value||0.5), bd=Math.max(0,+$('bd').value||0);
@@ -161,10 +167,36 @@ function render(){
   $('dl').disabled=false;$('cp').disabled=false;$('stl').disabled=false;
   var pp=Math.round(bd/cs),cc=cols+2*pp,rr=rows+2*pp;
   $('dl').textContent='Download SVG ('+fmtSize(new Blob([svg]).size)+')';
-  $('stl').textContent='Download STL, 3D printing ('+fmtSize(84+50*(4*cc*rr+4*(cc+rr)))+')';
+  $('stl').textContent='Download STL, 3D printing ('+fmtSize(84+50*(2*cc*rr+6*(cc+rr)))+')';
   if(!$('code').hidden)$('code').value=svg;
 }
 
+// Image to thickness: smooth, sharpen, auto-contrast, tone, then light curve. Returns 0..1 per cell.
+function blur3(s,w,h){
+  var a=new Float32Array(s.length),o=new Float32Array(s.length),x,y;
+  for(y=0;y<h;y++)for(x=0;x<w;x++){var i=y*w+x;a[i]=(s[i-(x>0?1:0)]+s[i]+s[i+(x<w-1?1:0)])/3}
+  for(y=0;y<h;y++)for(x=0;x<w;x++){var j=y*w+x;o[j]=(a[j-(y>0?w:0)]+a[j]+a[j+(y<h-1?w:0)])/3}
+  return o;
+}
+function tones(d,w,h,o){
+  var N=w*h,Y=new Float32Array(N),i;
+  for(i=0;i<N;i++)Y[i]=(0.299*d[i*4]+0.587*d[i*4+1]+0.114*d[i*4+2])/255;
+  for(i=0;i<o.sm;i++)Y=blur3(Y,w,h);
+  if(o.sh>0){var B=blur3(Y,w,h);for(i=0;i<N;i++)Y[i]=Y[i]+o.sh*(Y[i]-B[i])}
+  if(o.ac){
+    var S=Float32Array.from(Y).sort(),lo=S[Math.floor(N*0.01)],hi=S[Math.min(N-1,Math.floor(N*0.99))];
+    if(hi-lo>0.02)for(i=0;i<N;i++)Y[i]=(Y[i]-lo)/(hi-lo);
+  }
+  var T=new Float32Array(N),eps=0.04,le=Math.log(1/eps);
+  for(i=0;i<N;i++){
+    var v=((Y[i]*255-128)*o.con+128+o.br)/255;
+    v=Math.max(0,Math.min(1,v));
+    if(o.inv)v=1-v;
+    // Light through plastic fades exponentially, so thickness is the log of brightness
+    T[i]=o.ph?Math.log(1/(v*(1-eps)+eps))/le:1-v;
+  }
+  return T;
+}
 function fmtSize(b){return b<1048576?(b/1024).toFixed(0)+' KB':(b/1048576).toFixed(1)+' MB'}
 function runs(row,test){
   var out=[],s=-1;
@@ -328,7 +360,7 @@ function build3d(){
   var cx=C*cs/2,cy=R*cs/2,fx=$('smv').checked;
   for(j=0;j<=R;j++)for(i=0;i<=C;i++){
     var k=(j*W1+i)*3,h=hv[j*W1+i];
-    var tt=Math.min(1,Math.max(0,(h-mn)/(mx-mn))),b=0.05+0.95*Math.pow(1-tt,0.9);
+    var tt=Math.min(1,Math.max(0,(h-mn)/(mx-mn))),b=0.05+0.95*(Math.exp(-3*tt)-0.0498)/0.9502;
     pos[k]=fx?cx-i*cs:i*cs-cx;pos[k+1]=cy-j*cs;pos[k+2]=h-mx/2;
     col[k]=b;col[k+1]=b*0.96;col[k+2]=b*0.88;
     var gx=(hv[j*W1+Math.min(i+1,C)]-hv[j*W1+Math.max(i-1,0)])/(2*cs),gy=(hv[Math.min(j+1,R)*W1+i]-hv[Math.max(j-1,0)*W1+i])/(2*cs);
@@ -409,7 +441,7 @@ function buildStl(){
     for(var dj=-1;dj<=0;dj++)for(var di=-1;di<=0;di++){var ci=i+di,cj=j+dj;if(ci>=0&&cj>=0&&ci<C&&cj<R){s+=cell(ci,cj);n++}}
     hv[j*(C+1)+i]=s/n;
   }
-  var Wt=C*cs,nt=4*C*R+4*(C+R),buf=new ArrayBuffer(84+50*nt),dv=new DataView(buf),o=84,cnt=0;
+  var Wt=C*cs,nt=2*C*R+6*(C+R),buf=new ArrayBuffer(84+50*nt),dv=new DataView(buf),o=84,cnt=0;
   var fx=$('smv').checked;
   function P(a,b,top){return [fx?Wt-a*cs:a*cs,(R-b)*cs,top?hv[b*(C+1)+a]:0]}
   function tri(a,b,c,n){
@@ -425,9 +457,15 @@ function buildStl(){
   for(j=0;j<R;j++)for(i=0;i<C;i++){
     var A=P(i,j,1),B=P(i+1,j,1),Cc=P(i+1,j+1,1),D=P(i,j+1,1);
     tri(A,D,Cc,up);tri(A,Cc,B,up);
-    A=P(i,j,0);B=P(i+1,j,0);Cc=P(i+1,j+1,0);D=P(i,j+1,0);
-    tri(A,D,Cc,dn);tri(A,Cc,B,dn);
   }
+  // Flat back: one fan from the centre to the outline (same outline points as the walls, so it stays watertight)
+  var per=[];
+  for(i=0;i<C;i++)per.push(P(i,0,0));
+  for(j=0;j<R;j++)per.push(P(C,j,0));
+  for(i=C;i>0;i--)per.push(P(i,R,0));
+  for(j=R;j>0;j--)per.push(P(0,j,0));
+  var ctr=P(C/2,R/2,0);
+  for(var q2=0;q2<per.length;q2++)tri(ctr,per[q2],per[(q2+1)%per.length],dn);
   for(i=0;i<C;i++){
     [[0,[0,1,0]],[R,[0,-1,0]]].forEach(function(w){
       var a=P(i,w[0],0),b=P(i+1,w[0],0),at=P(i,w[0],1),bt=P(i+1,w[0],1);
